@@ -7,6 +7,7 @@ import {
   type Developer as SharedDeveloper,
   type EnrichedDeveloper,
   SAMPLE_DEVELOPERS,
+  SAMPLE_PROJECT_ASSIGNMENTS,
   isFormerMember,
   isDevOrPreviewEnvironment,
   formatSkills,
@@ -368,6 +369,19 @@ export default function DevelopersPage() {
       setIsAdmin(true);
       setCanDelete(true);
       setDevelopers(SAMPLE_DEVELOPERS);
+      setAssignmentRecords(
+        SAMPLE_PROJECT_ASSIGNMENTS.map((assignment, index) => ({
+          id: assignment.id ?? `sample-assignment-${index}`,
+          developer_id: assignment.developer_id,
+          project_id: assignment.project_id ?? "",
+          request_id: null,
+          start_date: assignment.start_date ?? null,
+          end_date: assignment.end_date ?? null,
+          role: assignment.role ?? null,
+          project_name: assignment.project_name ?? null,
+          request_title: null,
+        }))
+      );
       setLoading(false);
     }
 
@@ -742,7 +756,28 @@ export default function DevelopersPage() {
   }
 
   async function deleteDeveloper(developer: Developer) {
-    if (!window.confirm(`Delete ${developer.full_name ?? "this developer"}?`)) return;
+    const name = developer.full_name ?? "this developer";
+    const linkedAssignments = assignmentRecords.filter(
+      (assignment) => assignment.developer_id === developer.id
+    ).length;
+
+    if (linkedAssignments > 0) {
+      alert(
+        `${name} has ${linkedAssignments} project assignment(s) and cannot be permanently deleted. ` +
+          "If they have left KeelWorks, record a departure date instead."
+      );
+      return;
+    }
+
+    if (
+      !window.confirm(
+        `Permanently delete ${name}?\n\n` +
+          "This cannot be undone. Only use this for records created by mistake or duplicate entries. " +
+          "If this developer has left KeelWorks, record a departure date instead."
+      )
+    ) {
+      return;
+    }
 
     if (isDemoMode) {
       setDevelopers((current) => current.filter((item) => item.id !== developer.id));
@@ -767,7 +802,7 @@ export default function DevelopersPage() {
       });
       if (!response.ok) {
         const result = await response.json();
-        setError(result.error ?? "Unable to delete developer");
+        alert(result.error ?? "Unable to delete developer.");
         return;
       }
 
@@ -782,7 +817,7 @@ export default function DevelopersPage() {
       setDevelopers((current) => current.filter((item) => item.id !== developer.id));
       if (selectedDeveloper?.id === developer.id) setSelectedDeveloper(null);
     } catch {
-      setError("Network error deleting developer");
+      alert("Network error deleting developer.");
     }
   }
 
@@ -1473,15 +1508,6 @@ export default function DevelopersPage() {
                       >
                         View profile
                       </button>
-                      {canDelete && (
-                        <button
-                          type="button"
-                          onClick={() => deleteDeveloper(developer)}
-                          className="rounded-lg border border-red-300 px-3 py-2 font-medium text-red-700 transition hover:border-red-500 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-300 focus:ring-offset-2 dark:border-red-800 dark:text-red-300 dark:hover:border-red-600 dark:hover:bg-red-950/40 dark:focus:ring-red-700 dark:focus:ring-offset-slate-900"
-                        >
-                          Delete
-                        </button>
-                      )}
                     </div>
                   </td>
                 </tr>
@@ -1786,6 +1812,31 @@ export default function DevelopersPage() {
                     </>
                   );
                 })()}
+              </section>
+            )}
+            {canDelete && (
+              <section className="mt-6 rounded-lg border border-red-200 p-4 dark:border-red-900/60" aria-labelledby="delete-record-title">
+                <h3 id="delete-record-title" className="text-sm font-semibold text-red-700 dark:text-red-300">
+                  Permanently delete record
+                </h3>
+                {assignmentRecords.some((assignment) => assignment.developer_id === selectedDeveloper.id) ? (
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    This developer has project assignments, so their record is protected and cannot be permanently deleted. If they have left KeelWorks, record a departure date instead.
+                  </p>
+                ) : (
+                  <>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                      Only use this for records created by mistake or duplicate entries. This cannot be undone. If this developer has left KeelWorks, record a departure date instead.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => deleteDeveloper(selectedDeveloper)}
+                      className="mt-3 rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-700 transition hover:border-red-500 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:border-red-600 dark:hover:bg-red-950/40"
+                    >
+                      Delete permanently
+                    </button>
+                  </>
+                )}
               </section>
             )}
           </section>
