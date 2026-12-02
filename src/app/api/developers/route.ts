@@ -355,16 +355,70 @@ export async function DELETE(request: Request) {
     return Response.json({ error: "Admin access is required" }, { status: 403 });
   }
 
-  const { id } = await request.json();
-  if (typeof id !== "string" || !id) {
+  let body: { id?: unknown };
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: "A valid JSON body is required" }, { status: 400 });
+  }
+
+  const id = typeof body.id === "string" ? body.id.trim() : "";
+  if (!id) {
     return Response.json({ error: "A developer id is required" }, { status: 400 });
   }
 
-  const { error } = await createClient(supabaseUrl, serviceRoleKey)
+  const adminClient = createClient(supabaseUrl, serviceRoleKey);
+
+  const { data: developer, error: developerError } = await adminClient
+    .from("developers")
+    .select("id")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (developerError) {
+    return Response.json({ error: developerError.message }, { status: 500 });
+  }
+  if (!developer) {
+    return Response.json({ error: "Developer not found" }, { status: 404 });
+  }
+
+  // Permanent deletion is only for records created by mistake or duplicates.
+  // Developers with project assignments have history that must be preserved,
+  // so block deletion server-side (fail closed if the check itself errors).
+  const { count: assignmentCount, error: assignmentError } = await adminClient
+    .from("project_assignments")
+    .select("id", { count: "exact", head: true })
+    .eq("developer_id", id);
+
+  if (assignmentError) {
+    return Response.json(
+      { error: "Unable to verify linked records, so the developer was not deleted." },
+      { status: 500 }
+    );
+  }
+
+  if ((assignmentCount ?? 0) > 0) {
+    return Response.json(
+      {
+        error:
+          `This developer has ${assignmentCount} project assignment(s) and cannot be permanently deleted. ` +
+          "If they have left KeelWorks, record a departure date instead.",
+        assignmentCount,
+      },
+      { status: 409 }
+    );
+  }
+
+  const { data: deleted, error } = await adminClient
     .from("developers")
     .delete()
-    .eq("id", id);
+    .eq("id", id)
+    .select("id");
 
   if (error) return Response.json({ error: error.message }, { status: 400 });
+  if (!deleted || deleted.length === 0) {
+    return Response.json({ error: "Developer not found" }, { status: 404 });
+  }
+
   return Response.json({ success: true });
 }
