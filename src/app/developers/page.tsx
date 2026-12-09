@@ -1493,6 +1493,11 @@ export default function DevelopersPage() {
                       <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                         Priority #{developer.allocationPriority}
                       </span>
+                    ) : !isFormerMember(developer) && developer.status === "unavailable" ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-slate-700 dark:bg-slate-300" />
+                        Unavailable
+                      </span>
                     ) : (
                       <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
                         {isFormerMember(developer) ? "Former member" : developer.status ?? "Inactive"}
@@ -1712,7 +1717,26 @@ export default function DevelopersPage() {
               <div><dt className="font-medium text-slate-500 dark:text-slate-400">Original Joining Date</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{formatDisplayDate(selectedDeveloper.joined_at || selectedDeveloper.created_at)}</dd></div>
               <div><dt className="font-medium text-slate-500 dark:text-slate-400">Skills</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{formatSkills(selectedDeveloper.skills)}</dd></div>
               <div><dt className="font-medium text-slate-500 dark:text-slate-400">Project</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.project_name ?? "Unassigned"}</dd></div>
-              <div><dt className="font-medium text-slate-500 dark:text-slate-400">Status</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.status ?? "Unknown"}</dd></div>
+              <div>
+                <dt className="font-medium text-slate-500 dark:text-slate-400">Status</dt>
+                <dd className="mt-1 text-slate-950 dark:text-white">
+                  {isFormerMember(selectedDeveloper) ? (
+                    "Not applicable (former member)"
+                  ) : selectedDeveloper.status === "available" ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300">
+                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-800 dark:bg-emerald-300" />
+                      Available
+                    </span>
+                  ) : selectedDeveloper.status === "unavailable" ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-slate-700 dark:bg-slate-300" />
+                      Unavailable
+                    </span>
+                  ) : (
+                    selectedDeveloper.status ?? "Unknown"
+                  )}
+                </dd>
+              </div>
               {selectedDeveloper.location && <div><dt className="font-medium text-slate-500 dark:text-slate-400">Location</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.location}</dd></div>}
               {selectedDeveloper.availability_hours !== undefined && selectedDeveloper.availability_hours !== null && <div><dt className="font-medium text-slate-500 dark:text-slate-400">Weekly Availability</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.availability_hours} hours/week</dd></div>}
             </dl>
