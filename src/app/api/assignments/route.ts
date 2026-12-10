@@ -1,6 +1,14 @@
 import { createClient } from "@supabase/supabase-js";
 import { adminEmails } from "@/lib/adminEmails";
 
+function isValidDate(value: string) {
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
+    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value
+  );
+}
+
 async function getAdminClient(request: Request) {
   const authorization = request.headers.get("authorization");
   const accessToken = authorization?.startsWith("Bearer ")
@@ -95,21 +103,16 @@ export async function POST(request: Request) {
       ? body.end_date.trim()
       : null;
   const role = typeof body.role === "string" ? body.role.trim() || null : null;
-  const isDate = (value: string) =>
-    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
-    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
-
   if (!developerId || !projectId) {
     return Response.json(
       { error: "A developer and project are required" },
       { status: 400 }
     );
   }
-  if (startDate && !isDate(startDate)) {
+  if (startDate && !isValidDate(startDate)) {
     return Response.json({ error: "Start date must be a valid date" }, { status: 400 });
   }
-  if (endDate && !isDate(endDate)) {
+  if (endDate && !isValidDate(endDate)) {
     return Response.json({ error: "End date must be a valid date" }, { status: 400 });
   }
   if (startDate && endDate && endDate < startDate) {
@@ -181,4 +184,81 @@ export async function POST(request: Request) {
   }
   if (error) return Response.json({ error: error.message }, { status: 400 });
   return Response.json({ id: data.id }, { status: 201 });
+}
+
+export async function PATCH(request: Request) {
+  const adminClient = await getAdminClient(request);
+  if (!adminClient) {
+    return Response.json({ error: "Admin access is required" }, { status: 403 });
+  }
+
+  let body: { id?: unknown; end_date?: unknown };
+  try {
+    const parsedBody: unknown = await request.json();
+    if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+      return Response.json({ error: "A valid JSON object is required" }, { status: 400 });
+    }
+    body = parsedBody as typeof body;
+  } catch {
+    return Response.json({ error: "A valid JSON body is required" }, { status: 400 });
+  }
+
+  const assignmentId = typeof body.id === "string" ? body.id.trim() : "";
+  const endDate = typeof body.end_date === "string" ? body.end_date.trim() : "";
+  if (!assignmentId) {
+    return Response.json({ error: "An assignment id is required" }, { status: 400 });
+  }
+  if (!isValidDate(endDate)) {
+    return Response.json({ error: "End date must be a valid date" }, { status: 400 });
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  if (endDate > today) {
+    return Response.json({ error: "End date cannot be in the future" }, { status: 400 });
+  }
+
+  const { data: assignment, error: assignmentError } = await adminClient
+    .from("project_assignments")
+    .select("id, start_date, end_date")
+    .eq("id", assignmentId)
+    .maybeSingle();
+  if (assignmentError) {
+    return Response.json({ error: assignmentError.message }, { status: 500 });
+  }
+  if (!assignment) {
+    return Response.json({ error: "Assignment not found" }, { status: 404 });
+  }
+
+  if (assignment.end_date && assignment.end_date <= today) {
+    return Response.json({ error: "This assignment has already ended" }, { status: 409 });
+  }
+  if (assignment.start_date && endDate < assignment.start_date) {
+    return Response.json(
+      { error: "End date cannot be earlier than the assignment start date" },
+      { status: 400 }
+    );
+  }
+
+  let updateQuery = adminClient
+    .from("project_assignments")
+    .update({ end_date: endDate })
+    .eq("id", assignmentId);
+  updateQuery = assignment.end_date
+    ? updateQuery.eq("end_date", assignment.end_date)
+    : updateQuery.is("end_date", null);
+
+  const { data, error } = await updateQuery
+    .select("id, end_date")
+    .maybeSingle();
+  if (error) {
+    return Response.json({ error: error.message }, { status: 400 });
+  }
+  if (!data) {
+    return Response.json(
+      { error: "This assignment changed while you were ending it. Refresh and try again." },
+      { status: 409 }
+    );
+  }
+
+  return Response.json({ id: data.id, end_date: data.end_date });
 }

@@ -108,6 +108,13 @@ export default function DevelopersPage() {
   const [assignmentOptionsError, setAssignmentOptionsError] = useState<string | null>(null);
   const [assignmentLoadError, setAssignmentLoadError] = useState<string | null>(null);
   const [savingAssignment, setSavingAssignment] = useState(false);
+  const [endingAssignment, setEndingAssignment] = useState<{ id: string; endDate: string } | null>(null);
+  const [savingEndAssignmentId, setSavingEndAssignmentId] = useState<string | null>(null);
+  const [assignmentActionStatus, setAssignmentActionStatus] = useState<{
+    assignmentId: string;
+    message: string;
+    isError: boolean;
+  } | null>(null);
   const [commentStatus, setCommentStatus] = useState<{ developerId: string; message: string; isError: boolean } | null>(null);
   const [savingCommentId, setSavingCommentId] = useState<string | null>(null);
   const [newDeveloper, setNewDeveloper] = useState({
@@ -702,6 +709,107 @@ export default function DevelopersPage() {
       setAssignmentFormError("Network error creating assignment.");
     } finally {
       setSavingAssignment(false);
+    }
+  }
+
+  async function endAssignment(assignment: AssignmentRecord) {
+    if (!isAdmin || !endingAssignment || endingAssignment.id !== assignment.id) return;
+
+    setSavingEndAssignmentId(assignment.id);
+    setAssignmentActionStatus(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        setAssignmentActionStatus({
+          assignmentId: assignment.id,
+          message: "Your session has expired. Please sign in again.",
+          isError: true,
+        });
+        return;
+      }
+
+      const response = await fetch("/api/assignments", {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id: assignment.id, end_date: endingAssignment.endDate }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setAssignmentActionStatus({
+          assignmentId: assignment.id,
+          message: result.error ?? "Unable to end assignment.",
+          isError: true,
+        });
+        return;
+      }
+
+      const endDate = result.end_date;
+      const updatedAssignments = assignmentRecords.map((record) =>
+        record.id === assignment.id ? { ...record, end_date: endDate } : record
+      );
+      setAssignmentRecords(updatedAssignments);
+
+      const developerAssignments = updatedAssignments.filter(
+        (record) => record.developer_id === assignment.developer_id
+      );
+      const status = deriveDeveloperAvailability(developerAssignments);
+      const activeAssignment = developerAssignments.find((record) =>
+        isAssignmentActive(record)
+      );
+      const projectName =
+        status === "unavailable" ? activeAssignment?.project_name ?? null : null;
+      const developer = developers.find((item) => item.id === assignment.developer_id);
+      const availableFrom =
+        status === "available" && developer
+          ? deriveLatestEndedDate(
+              developerAssignments,
+              developer.joined_at ?? developer.created_at
+            )?.toISOString() ?? developer.available_from ?? null
+          : null;
+
+      setDevelopers((current) =>
+        current.map((item) =>
+          item.id === assignment.developer_id
+            ? { ...item, status, project_name: projectName, available_from: availableFrom }
+            : item
+        )
+      );
+      setSelectedDeveloper((current) => {
+        if (!current || current.id !== assignment.developer_id) return current;
+        const updated = {
+          ...current,
+          status,
+          project_name: projectName,
+          available_from: availableFrom,
+        };
+        const available = isAvailableForAllocation(updated);
+        return {
+          ...updated,
+          availableDate: getDeveloperAvailableDate(updated),
+          isAvailableForAllocation: available,
+          idleDays: calculateIdleDays(updated),
+          allocationPriority: available ? current.allocationPriority : undefined,
+        };
+      });
+
+      setEndingAssignment(null);
+      setAssignmentActionStatus({
+        assignmentId: assignment.id,
+        message: `Assignment ended on ${formatDisplayDate(endDate)}.`,
+        isError: false,
+      });
+    } catch (requestError) {
+      console.error("Failed to end project assignment:", requestError);
+      setAssignmentActionStatus({
+        assignmentId: assignment.id,
+        message: "Network error ending assignment.",
+        isError: true,
+      });
+    } finally {
+      setSavingEndAssignmentId(null);
     }
   }
 
@@ -1762,6 +1870,76 @@ export default function DevelopersPage() {
                         {assignment.request_id && (
                           <p className="mt-1 text-sm text-indigo-700 dark:text-indigo-300">
                             Linked to request: {assignment.request_title || assignment.request_id}
+                          </p>
+                        )}
+                        {isAdmin && isAssignmentActive(assignment) && (
+                          <div className="mt-3">
+                            {endingAssignment?.id === assignment.id ? (
+                              <div className="flex flex-wrap items-end gap-2">
+                                <label className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                                  End date
+                                  <input
+                                    type="date"
+                                    value={endingAssignment.endDate}
+                                    min={assignment.start_date ?? undefined}
+                                    max={new Date().toISOString().slice(0, 10)}
+                                    onChange={(event) =>
+                                      setEndingAssignment({
+                                        id: assignment.id,
+                                        endDate: event.target.value,
+                                      })
+                                    }
+                                    disabled={savingEndAssignmentId === assignment.id}
+                                    className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800 dark:text-white"
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => endAssignment(assignment)}
+                                  disabled={
+                                    savingEndAssignmentId === assignment.id ||
+                                    !endingAssignment.endDate
+                                  }
+                                  className="rounded-lg bg-red-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+                                >
+                                  {savingEndAssignmentId === assignment.id ? "Ending..." : "Confirm end"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEndingAssignment(null)}
+                                  disabled={savingEndAssignmentId === assignment.id}
+                                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 disabled:opacity-50 dark:border-slate-600 dark:text-slate-200"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAssignmentActionStatus(null);
+                                  setEndingAssignment({
+                                    id: assignment.id,
+                                    endDate: new Date().toISOString().slice(0, 10),
+                                  });
+                                }}
+                                className="rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/40"
+                              >
+                                End assignment
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {assignmentActionStatus?.assignmentId === assignment.id && (
+                          <p
+                            className={`mt-2 text-sm ${
+                              assignmentActionStatus.isError
+                                ? "text-red-700 dark:text-red-300"
+                                : "text-green-700 dark:text-green-300"
+                            }`}
+                            role={assignmentActionStatus.isError ? "alert" : "status"}
+                          >
+                            {assignmentActionStatus.message}
                           </p>
                         )}
                       </li>
