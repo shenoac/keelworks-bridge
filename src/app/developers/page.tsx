@@ -20,6 +20,7 @@ import {
   isAssignmentActive,
   deriveLatestEndedDate,
 } from "@/lib/developers";
+import CopyEmailButton from "@/components/CopyEmailButton";
 
 type Developer = SharedDeveloper & { comments?: string | null };
 type EnrichedDeveloperWithComments = EnrichedDeveloper & Pick<Developer, "comments">;
@@ -1441,6 +1442,7 @@ export default function DevelopersPage() {
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
   {developer.email ? (
+<span className="inline-flex items-center gap-1">
     <a
       href={`mailto:${developer.email}`}
       title={`Email ${developer.full_name ?? developer.email}`}
@@ -1448,6 +1450,8 @@ export default function DevelopersPage() {
     >
       {developer.email}
     </a>
+<CopyEmailButton email={developer.email} label={developer.full_name ?? undefined} />
+</span>
   ) : (
     "No email"
   )}
