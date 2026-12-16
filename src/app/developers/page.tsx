@@ -21,6 +21,7 @@ import {
   deriveLatestEndedDate,
 } from "@/lib/developers";
 import CopyEmailButton from "@/components/CopyEmailButton";
+import { getDeleteEligibility } from "@/lib/developerDeletion";
 
 type Developer = SharedDeveloper & { comments?: string | null };
 type EnrichedDeveloperWithComments = EnrichedDeveloper & Pick<Developer, "comments">;
@@ -758,11 +759,20 @@ export default function DevelopersPage() {
 
   async function deleteDeveloper(developer: Developer) {
     const name = developer.full_name ?? "this developer";
+    const eligibility = getDeleteEligibility(developer.id, assignmentRecords, assignmentLoadError);
+
+    if (eligibility === "unverified") {
+      alert(
+        `Assignment history for ${name} could not be verified, so permanent deletion is unavailable. ` +
+        "Please try again later."
+      );
+      return;
+    }
+
+    if (eligibility === "protected") {
     const linkedAssignments = assignmentRecords.filter(
       (assignment) => assignment.developer_id === developer.id
     ).length;
-
-    if (linkedAssignments > 0) {
       alert(
         `${name} has ${linkedAssignments} project assignment(s) and cannot be permanently deleted. ` +
           "If they have left KeelWorks, record a departure date instead."
@@ -1847,11 +1857,27 @@ export default function DevelopersPage() {
                 <h3 id="delete-record-title" className="text-sm font-semibold text-red-700 dark:text-red-300">
                   Permanently delete record
                 </h3>
-                {assignmentRecords.some((assignment) => assignment.developer_id === selectedDeveloper.id) ? (
+                {(() => {
+                  const eligibility = getDeleteEligibility(
+                    selectedDeveloper.id,
+                    assignmentRecords,
+                    assignmentLoadError
+                  );
+                  if (eligibility === "unverified") {
+                    return (
+                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400" role="alert">
+                        Assignment history could not be verified, so permanent deletion is unavailable. Please try again later.
+                      </p>
+                    );
+                  }
+                  if (eligibility === "protected") {
+                    return (
                   <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                     This developer has project assignments, so their record is protected and cannot be permanently deleted. If they have left KeelWorks, record a departure date instead.
                   </p>
-                ) : (
+                    );
+                  }
+                  return (
                   <>
                     <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                       Only use this for records created by mistake or duplicate entries. This cannot be undone. If this developer has left KeelWorks, record a departure date instead.
@@ -1864,7 +1890,8 @@ export default function DevelopersPage() {
                       Delete permanently
                     </button>
                   </>
-                )}
+                  );
+                })()}
               </section>
             )}
           </section>
