@@ -6,9 +6,11 @@ import { supabase } from "@/lib/supabaseClient";
 import {
   type Developer as SharedDeveloper,
   type EnrichedDeveloper,
+  type MembershipFilter,
   SAMPLE_DEVELOPERS,
   SAMPLE_PROJECT_ASSIGNMENTS,
   isFormerMember,
+  matchesStatusAndMembership,
   isDevOrPreviewEnvironment,
   formatSkills,
   formatDisplayDate,
@@ -72,7 +74,7 @@ export default function DevelopersPage() {
   const [search, setSearch] = useState("");
   const [skillSearch, setSkillSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [membershipFilter, setMembershipFilter] = useState<"active" | "former" | "all">("active");
+  const [membershipFilter, setMembershipFilter] = useState<MembershipFilter>("active");
   const [projectFilter, setProjectFilter] = useState("all");
   const [allNotesDeveloperId, setAllNotesDeveloperId] = useState<string | null>(null);
   const [allocationOnly, setAllocationOnly] = useState(false);
@@ -925,15 +927,15 @@ export default function DevelopersPage() {
 
       const matchesSearch = searchTerms.every((term) => searchableText.includes(term));
       const matchesSkills = skillTerms.every((term) => searchableSkills.includes(term));
-      const matchesStatus = statusFilter === "all" || developer.status === statusFilter;
       const matchesProject = projectFilter === "all" || developer.project_name === projectFilter;
       const matchesAllocation = !allocationOnly || developer.isAvailableForAllocation;
-      const former = isFormerMember(developer);
-      const matchesMembership =
-        membershipFilter === "all" ||
-        (membershipFilter === "former" ? former : !former);
+      const matchesStatusMembership = matchesStatusAndMembership(
+        developer,
+        statusFilter,
+        membershipFilter
+      );
 
-      return matchesSearch && matchesSkills && matchesStatus && matchesProject && matchesAllocation && matchesMembership;
+      return matchesSearch && matchesSkills && matchesProject && matchesAllocation && matchesStatusMembership;
     });
 
     // Apply Sorting
@@ -1284,7 +1286,7 @@ export default function DevelopersPage() {
             Membership
             <select
               value={membershipFilter}
-              onChange={(event) => setMembershipFilter(event.target.value as "active" | "former" | "all")}
+              onChange={(event) => setMembershipFilter(event.target.value as MembershipFilter)}
               className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-950 outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-200 dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:focus:border-slate-400 dark:focus:ring-slate-700"
             >
               <option value="active">Active members</option>
