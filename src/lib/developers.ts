@@ -228,6 +228,30 @@ export function isFormerMember(
   return !isFutureEndDate(developer.left_at, referenceDate);
 }
 
+export type MembershipFilter = "active" | "former" | "all";
+
+/**
+ * Applies the directory's Status and Membership filters to a developer.
+ * Former members never match "available", even when their raw status is still
+ * "available", because they cannot be allocated to a project.
+ */
+export function matchesStatusAndMembership(
+  developer: Pick<Developer, "status" | "left_at">,
+  statusFilter: string,
+  membershipFilter: MembershipFilter,
+  referenceDate: Date = new Date()
+): boolean {
+  const former = isFormerMember(developer, referenceDate);
+  const matchesMembership =
+    membershipFilter === "all" || (membershipFilter === "former") === former;
+  const isAvailableFilter = statusFilter.toLowerCase().trim() === "available";
+  const matchesStatus =
+    statusFilter === "all" ||
+    (developer.status === statusFilter && !(isAvailableFilter && former));
+
+  return matchesStatus && matchesMembership;
+}
+
 /**
  * Determines whether a developer is unassigned and currently available on the bench.
  */
