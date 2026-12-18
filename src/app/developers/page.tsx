@@ -6,7 +6,11 @@ import { supabase } from "@/lib/supabaseClient";
 import {
   type Developer as SharedDeveloper,
   type EnrichedDeveloper,
+  type MembershipFilter,
   SAMPLE_DEVELOPERS,
+  SAMPLE_PROJECT_ASSIGNMENTS,
+  isFormerMember,
+  matchesStatusAndMembership,
   isDevOrPreviewEnvironment,
   formatSkills,
   formatDisplayDate,
@@ -18,6 +22,8 @@ import {
   isAssignmentActive,
   deriveLatestEndedDate,
 } from "@/lib/developers";
+import CopyEmailButton from "@/components/CopyEmailButton";
+import { getDeleteEligibility } from "@/lib/developerDeletion";
 
 type Developer = SharedDeveloper & { comments?: string | null };
 type EnrichedDeveloperWithComments = EnrichedDeveloper & Pick<Developer, "comments">;
@@ -68,6 +74,7 @@ export default function DevelopersPage() {
   const [search, setSearch] = useState("");
   const [skillSearch, setSkillSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [membershipFilter, setMembershipFilter] = useState<MembershipFilter>("active");
   const [projectFilter, setProjectFilter] = useState("all");
   const [allNotesDeveloperId, setAllNotesDeveloperId] = useState<string | null>(null);
   const [allocationOnly, setAllocationOnly] = useState(false);
@@ -75,6 +82,8 @@ export default function DevelopersPage() {
   const [selectedDeveloper, setSelectedDeveloper] = useState<EnrichedDeveloperWithComments | null>(null);
   const [editingGithubUrl, setEditingGithubUrl] = useState("");
   const [savingGithubUrl, setSavingGithubUrl] = useState(false);
+  const [editingLeftAt, setEditingLeftAt] = useState("");
+  const [savingLeftAt, setSavingLeftAt] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -317,7 +326,7 @@ export default function DevelopersPage() {
           // Attempt query on updated developer_overview view (when migration is applied)
           const fullQuery = await supabase
             .from("developer_overview")
-            .select("id, full_name, email, skills, status, project_name, joined_at, created_at, location, availability_hours, available_from")
+            .select("id, full_name, email, skills, status, project_name, joined_at, created_at, location, availability_hours, available_from, left_at, membership_status")
             .order("status")
             .order("full_name");
 
@@ -371,6 +380,19 @@ export default function DevelopersPage() {
       setIsAdmin(true);
       setCanDelete(true);
       setDevelopers(SAMPLE_DEVELOPERS);
+      setAssignmentRecords(
+        SAMPLE_PROJECT_ASSIGNMENTS.map((assignment, index) => ({
+          id: assignment.id ?? `sample-assignment-${index}`,
+          developer_id: assignment.developer_id,
+          project_id: assignment.project_id ?? "",
+          request_id: null,
+          start_date: assignment.start_date ?? null,
+          end_date: assignment.end_date ?? null,
+          role: assignment.role ?? null,
+          project_name: assignment.project_name ?? null,
+          request_title: null,
+        }))
+      );
       setLoading(false);
     }
 
@@ -379,6 +401,7 @@ export default function DevelopersPage() {
 
   function openDeveloperProfile(developer: EnrichedDeveloperWithComments) {
   setEditingGithubUrl(developer.github_url ?? "");
+  setEditingLeftAt(developer.left_at?.slice(0, 10) ?? "");
   setSelectedDeveloper(developer);
 }
 
@@ -448,6 +471,65 @@ export default function DevelopersPage() {
       alert("Network error saving GitHub URL.");
     } finally {
       setSavingGithubUrl(false);
+    }
+  }
+
+  async function saveLeftAt(value: string | null) {
+    if (!selectedDeveloper || !isAdmin || savingLeftAt) return;
+
+    setSavingLeftAt(true);
+
+    try {
+      if (isDemoMode) {
+        setDevelopers((current) =>
+          current.map((dev) =>
+            dev.id === selectedDeveloper.id ? { ...dev, left_at: value } : dev
+          )
+        );
+        setSelectedDeveloper((current) =>
+          current ? { ...current, left_at: value } : current
+        );
+        setEditingLeftAt(value ?? "");
+        return;
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        alert("Your session has expired.");
+        return;
+      }
+
+      const response = await fetch("/api/developers", {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id: selectedDeveloper.id, left_at: value }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        alert(result.error ?? "Unable to save departure date.");
+        return;
+      }
+
+      setDevelopers((current) =>
+        current.map((dev) =>
+          dev.id === result.id ? { ...dev, left_at: result.left_at } : dev
+        )
+      );
+      setSelectedDeveloper((current) =>
+        current && current.id === result.id
+          ? { ...current, left_at: result.left_at }
+          : current
+      );
+      setEditingLeftAt(result.left_at?.slice(0, 10) ?? "");
+    } catch {
+      alert("Network error saving departure date.");
+    } finally {
+      setSavingLeftAt(false);
     }
   }
 
@@ -786,7 +868,37 @@ export default function DevelopersPage() {
   }
 
   async function deleteDeveloper(developer: Developer) {
-    if (!window.confirm(`Delete ${developer.full_name ?? "this developer"}?`)) return;
+    const name = developer.full_name ?? "this developer";
+    const eligibility = getDeleteEligibility(developer.id, assignmentRecords, assignmentLoadError);
+
+    if (eligibility === "unverified") {
+      alert(
+        `Assignment history for ${name} could not be verified, so permanent deletion is unavailable. ` +
+        "Please try again later."
+      );
+      return;
+    }
+
+    if (eligibility === "protected") {
+    const linkedAssignments = assignmentRecords.filter(
+      (assignment) => assignment.developer_id === developer.id
+    ).length;
+      alert(
+        `${name} has ${linkedAssignments} project assignment(s) and cannot be permanently deleted. ` +
+          "If they have left KeelWorks, record a departure date instead."
+      );
+      return;
+    }
+
+    if (
+      !window.confirm(
+        `Permanently delete ${name}?\n\n` +
+          "This cannot be undone. Only use this for records created by mistake or duplicate entries. " +
+          "If this developer has left KeelWorks, record a departure date instead."
+      )
+    ) {
+      return;
+    }
 
     if (isDemoMode) {
       setDevelopers((current) => current.filter((item) => item.id !== developer.id));
@@ -811,7 +923,7 @@ export default function DevelopersPage() {
       });
       if (!response.ok) {
         const result = await response.json();
-        setError(result.error ?? "Unable to delete developer");
+        alert(result.error ?? "Unable to delete developer.");
         return;
       }
 
@@ -826,7 +938,7 @@ export default function DevelopersPage() {
       setDevelopers((current) => current.filter((item) => item.id !== developer.id));
       if (selectedDeveloper?.id === developer.id) setSelectedDeveloper(null);
     } catch {
-      setError("Network error deleting developer");
+      alert("Network error deleting developer.");
     }
   }
 
@@ -923,11 +1035,15 @@ export default function DevelopersPage() {
 
       const matchesSearch = searchTerms.every((term) => searchableText.includes(term));
       const matchesSkills = skillTerms.every((term) => searchableSkills.includes(term));
-      const matchesStatus = statusFilter === "all" || developer.status === statusFilter;
       const matchesProject = projectFilter === "all" || developer.project_name === projectFilter;
       const matchesAllocation = !allocationOnly || developer.isAvailableForAllocation;
+      const matchesStatusMembership = matchesStatusAndMembership(
+        developer,
+        statusFilter,
+        membershipFilter
+      );
 
-      return matchesSearch && matchesSkills && matchesStatus && matchesProject && matchesAllocation;
+      return matchesSearch && matchesSkills && matchesProject && matchesAllocation && matchesStatusMembership;
     });
 
     // Apply Sorting
@@ -974,11 +1090,12 @@ export default function DevelopersPage() {
       }
       return 0;
     });
-  }, [enrichedDevelopers, search, skillSearch, statusFilter, projectFilter, allocationOnly, sortBy]);
+  }, [enrichedDevelopers, search, skillSearch, statusFilter, membershipFilter, projectFilter, allocationOnly, sortBy]);
 
   const hasActiveFilters =
     Boolean(search.trim() || skillSearch.trim()) ||
     statusFilter !== "all" ||
+    membershipFilter !== "active" ||
     projectFilter !== "all" ||
     allocationOnly ||
     sortBy !== "priority";
@@ -987,6 +1104,7 @@ export default function DevelopersPage() {
     setSearch("");
     setSkillSearch("");
     setStatusFilter("all");
+    setMembershipFilter("active");
     setProjectFilter("all");
     setAllocationOnly(false);
     setSortBy("priority");
@@ -1234,7 +1352,7 @@ export default function DevelopersPage() {
 
       {/* Filters and Sorting Toolbar */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900" aria-label="Developer filters and sorting">
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5 md:items-end">
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-6 md:items-end">
           <label className="block text-sm font-medium text-slate-700 dark:text-slate-200">
             Search
             <input
@@ -1269,6 +1387,19 @@ export default function DevelopersPage() {
                   {status === "all" ? "All statuses" : status}
                 </option>
               ))}
+            </select>
+          </label>
+
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+            Membership
+            <select
+              value={membershipFilter}
+              onChange={(event) => setMembershipFilter(event.target.value as MembershipFilter)}
+              className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-950 outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-200 dark:border-slate-600 dark:bg-slate-800 dark:text-white dark:focus:border-slate-400 dark:focus:ring-slate-700"
+            >
+              <option value="active">Active members</option>
+              <option value="former">Former members</option>
+              <option value="all">All members</option>
             </select>
           </label>
 
@@ -1363,8 +1494,46 @@ export default function DevelopersPage() {
                 <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Skills</th>
                 <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Project</th>
                 <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Became Available</th>
-                <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Idle Days</th>
-                <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Allocation Priority</th>
+                <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <span className="group relative inline-flex items-center gap-1">
+                    Idle Days
+                    <button
+                      type="button"
+                      aria-label="More information about Idle Days"
+                      aria-describedby="idle-days-tooltip"
+                      className="cursor-help text-slate-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+                    >
+                      ⓘ
+                    </button>
+                    <span
+                      id="idle-days-tooltip"
+                      role="tooltip"
+                      className="pointer-events-none absolute left-0 top-full z-20 mt-2 w-64 rounded-md bg-slate-900 px-3 py-2 text-left text-xs font-normal normal-case tracking-normal text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 dark:bg-slate-100 dark:text-slate-900"
+                    >
+                     Calendar days since the developer&apos;s recorded availability date, using the joining or creation date as a fallback.
+                    </span>
+                  </span>
+                </th>
+                <th className="px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <span className="group relative inline">
+                    Allocation Priority
+                    <button
+                      type="button"
+                      aria-label="More information about Allocation Priority"
+                      aria-describedby="allocation-priority-tooltip"
+                      className="ml-1 inline-flex align-middle cursor-help text-slate-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+                    >
+                      ⓘ
+                    </button>
+                    <span
+                      id="allocation-priority-tooltip"
+                      role="tooltip"
+                      className="pointer-events-none absolute left-0 top-full z-20 mt-2 w-64 rounded-md bg-slate-900 px-3 py-2 text-left text-xs font-normal normal-case tracking-normal text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 dark:bg-slate-100 dark:text-slate-900"
+                    >
+                      Rank among available developers, ordered by idle days from highest to lowest.
+                    </span>
+                  </span>
+                </th>
                 <th className="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-500">Action</th>
               </tr>
             </thead>
@@ -1373,8 +1542,40 @@ export default function DevelopersPage() {
               {filteredAndSortedDevelopers.map((developer) => (
                 <tr key={developer.id} className="border-b border-slate-100 last:border-b-0 hover:bg-slate-50/70 dark:border-slate-800 dark:hover:bg-slate-800/60">
                   <td className="px-5 py-4">
-                    <div className="font-medium text-slate-950 dark:text-white">{developer.full_name ?? "Unknown developer"}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{developer.email ?? "No email"}</div>
+                    <div className="flex items-center gap-1.5 font-medium text-slate-950 dark:text-white">
+                      <span>{developer.full_name ?? "Unknown developer"}</span>
+                      {isFormerMember(developer) && <span className="inline-flex whitespace-nowrap rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/50 dark:text-rose-300">Former member</span>}
+                      {developer.github_url && (
+                        <a
+                          href={developer.github_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Open ${developer.full_name ?? "developer"}'s GitHub profile (opens in a new tab)`}
+                          title="Open GitHub profile"
+                          className="inline-flex rounded text-slate-400 transition-colors hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:text-slate-500 dark:hover:text-white"
+                        >
+                          <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="h-4 w-4" fill="currentColor">
+                            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+                          </svg>
+                        </a>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+  {developer.email ? (
+<span className="inline-flex items-center gap-1">
+    <a
+      href={`mailto:${developer.email}`}
+      title={`Email ${developer.full_name ?? developer.email}`}
+      className="rounded underline-offset-2 transition-colors hover:text-blue-600 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:hover:text-blue-400"
+    >
+      {developer.email}
+    </a>
+<CopyEmailButton email={developer.email} label={developer.full_name ?? undefined} />
+</span>
+  ) : (
+    "No email"
+  )}
+</div>
                   </td>
                   <td className="max-w-xs px-5 py-4 text-sm text-slate-600 dark:text-slate-300">{formatSkills(developer.skills)}</td>
                   <td className="px-5 py-4 text-sm">
@@ -1388,7 +1589,9 @@ export default function DevelopersPage() {
                   </td>
                   <td className="px-5 py-4 text-sm whitespace-nowrap">
                     <div className="font-medium text-slate-900 dark:text-slate-100">
-                      {developer.isAvailableForAllocation
+                      {isFormerMember(developer)
+                        ? `Left ${formatDisplayDate(developer.left_at)}`
+                        : developer.isAvailableForAllocation
                         ? formatDisplayDate(developer.available_from || developer.joined_at || developer.created_at)
                         : "Currently unavailable"}
                     </div>
@@ -1405,7 +1608,7 @@ export default function DevelopersPage() {
                       </span>
                     ) : (
                       <span className="text-xs text-slate-400 dark:text-slate-500">
-                        {developer.project_name ? "Assigned" : "Unavailable"}
+                        {isFormerMember(developer) ? "Former member" : developer.project_name ? "Assigned" : "Unavailable"}
                       </span>
                     )}
                   </td>
@@ -1414,9 +1617,14 @@ export default function DevelopersPage() {
                       <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                         Priority #{developer.allocationPriority}
                       </span>
+                    ) : !isFormerMember(developer) && developer.status === "unavailable" ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-slate-700 dark:bg-slate-300" />
+                        Unavailable
+                      </span>
                     ) : (
                       <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-                        {developer.status ?? "Inactive"}
+                        {isFormerMember(developer) ? "Former member" : developer.status ?? "Inactive"}
                       </span>
                     )}
                   </td>
@@ -1429,15 +1637,6 @@ export default function DevelopersPage() {
                       >
                         View profile
                       </button>
-                      {canDelete && (
-                        <button
-                          type="button"
-                          onClick={() => deleteDeveloper(developer)}
-                          className="rounded-lg border border-red-300 px-3 py-2 font-medium text-red-700 transition hover:border-red-500 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-300 focus:ring-offset-2 dark:border-red-800 dark:text-red-300 dark:hover:border-red-600 dark:hover:bg-red-950/40 dark:focus:ring-red-700 dark:focus:ring-offset-slate-900"
-                        >
-                          Delete
-                        </button>
-                      )}
                     </div>
                   </td>
                 </tr>
@@ -1509,13 +1708,36 @@ export default function DevelopersPage() {
               <div>
                 <p className="text-xs font-semibold uppercase text-slate-500 dark:text-slate-400">Idle Days</p>
                 <p className="mt-1 text-sm font-bold text-amber-700 dark:text-amber-400">
-                  {selectedDeveloper.idleDays !== null ? `${selectedDeveloper.idleDays} idle days` : "Currently Assigned / Unavailable"}
+                  {selectedDeveloper.idleDays !== null ? `${selectedDeveloper.idleDays} idle days` : isFormerMember(selectedDeveloper) ? "Former member" : "Currently Assigned / Unavailable"}
                 </p>
               </div>
             </div>
 
             <dl className="mt-5 grid gap-3.5 text-sm">
-              <div><dt className="font-medium text-slate-500 dark:text-slate-400">Email</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.email ?? "Not provided"}</dd></div>
+              
+            <div>
+              <dt className="font-medium text-slate-500 dark:text-slate-400">
+                Email
+              </dt>
+              <dd className="mt-0.5 text-slate-950 dark:text-white">
+                {selectedDeveloper.email ? (
+                  <a
+                    href={`mailto:${selectedDeveloper.email}`}
+                    className={[
+                      "rounded text-blue-600 underline-offset-2 hover:underline",
+                      "focus-visible:outline focus-visible:outline-2",
+                      "focus-visible:outline-offset-2 focus-visible:outline-blue-500",
+                      "dark:text-blue-400",
+                    ].join(" ")}
+                  >
+                    {selectedDeveloper.email}
+                  </a>
+                ) : (
+                  "Not provided"
+                )}
+              </dd>
+            </div>
+              
               {selectedDeveloper.github_url && (
                 <div>
                   <dt className="font-medium text-slate-500 dark:text-slate-400">
@@ -1561,11 +1783,84 @@ export default function DevelopersPage() {
                   </dd>
                 </div>
               )}
-              <div><dt className="font-medium text-slate-500 dark:text-slate-400">Became Available</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.isAvailableForAllocation ? formatDisplayDate(selectedDeveloper.available_from || selectedDeveloper.joined_at || selectedDeveloper.created_at) : "Currently unavailable"}</dd></div>
+              <div>
+                <dt className="font-medium text-slate-500 dark:text-slate-400">KeelWorks Membership</dt>
+                <dd className="mt-0.5 text-slate-950 dark:text-white">
+                  {isFormerMember(selectedDeveloper)
+                    ? `Former member (left ${formatDisplayDate(selectedDeveloper.left_at)})`
+                    : selectedDeveloper.left_at
+                    ? `Active member (leaving ${formatDisplayDate(selectedDeveloper.left_at)})`
+                    : "Active member"}
+                </dd>
+              </div>
+              {isAdmin && (
+                <div>
+                  <dt className="font-medium text-slate-500 dark:text-slate-400">
+                    Departure Date
+                  </dt>
+                  <dd className="mt-1">
+                    <input
+                      type="date"
+                      value={editingLeftAt}
+                      onChange={(event) => setEditingLeftAt(event.target.value)}
+                      aria-label="Departure date"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800 dark:text-white"
+                    />
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => saveLeftAt(editingLeftAt || null)}
+                        disabled={
+                          savingLeftAt ||
+                          !editingLeftAt ||
+                          editingLeftAt === (selectedDeveloper.left_at?.slice(0, 10) ?? "")
+                        }
+                        className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-slate-950"
+                      >
+                        {savingLeftAt ? "Saving..." : "Save departure date"}
+                      </button>
+                      {selectedDeveloper.left_at && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm("Clear this departure date and mark the developer as an active member?")) {
+                              saveLeftAt(null);
+                            }
+                          }}
+                          disabled={savingLeftAt}
+                          className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50 dark:border-slate-600 dark:text-slate-200"
+                        >
+                          Clear departure date
+                        </button>
+                      )}
+                    </div>
+                  </dd>
+                </div>
+              )}
+              <div><dt className="font-medium text-slate-500 dark:text-slate-400">Became Available</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{isFormerMember(selectedDeveloper) ? "Not applicable (former member)" : selectedDeveloper.isAvailableForAllocation ? formatDisplayDate(selectedDeveloper.available_from || selectedDeveloper.joined_at || selectedDeveloper.created_at) : "Currently unavailable"}</dd></div>
               <div><dt className="font-medium text-slate-500 dark:text-slate-400">Original Joining Date</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{formatDisplayDate(selectedDeveloper.joined_at || selectedDeveloper.created_at)}</dd></div>
               <div><dt className="font-medium text-slate-500 dark:text-slate-400">Skills</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{formatSkills(selectedDeveloper.skills)}</dd></div>
               <div><dt className="font-medium text-slate-500 dark:text-slate-400">Project</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.project_name ?? "Unassigned"}</dd></div>
-              <div><dt className="font-medium text-slate-500 dark:text-slate-400">Status</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.status ?? "Unknown"}</dd></div>
+              <div>
+                <dt className="font-medium text-slate-500 dark:text-slate-400">Status</dt>
+                <dd className="mt-1 text-slate-950 dark:text-white">
+                  {isFormerMember(selectedDeveloper) ? (
+                    "Not applicable (former member)"
+                  ) : selectedDeveloper.status === "available" ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300">
+                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-emerald-800 dark:bg-emerald-300" />
+                      Available
+                    </span>
+                  ) : selectedDeveloper.status === "unavailable" ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-slate-700 dark:bg-slate-300" />
+                      Unavailable
+                    </span>
+                  ) : (
+                    selectedDeveloper.status ?? "Unknown"
+                  )}
+                </dd>
+              </div>
               {selectedDeveloper.location && <div><dt className="font-medium text-slate-500 dark:text-slate-400">Location</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.location}</dd></div>}
               {selectedDeveloper.availability_hours !== undefined && selectedDeveloper.availability_hours !== null && <div><dt className="font-medium text-slate-500 dark:text-slate-400">Weekly Availability</dt><dd className="mt-0.5 text-slate-950 dark:text-white">{selectedDeveloper.availability_hours} hours/week</dd></div>}
             </dl>
@@ -1733,6 +2028,48 @@ export default function DevelopersPage() {
                         )}
                       </ol>
                     </>
+                  );
+                })()}
+              </section>
+            )}
+            {canDelete && (
+              <section className="mt-6 rounded-lg border border-red-200 p-4 dark:border-red-900/60" aria-labelledby="delete-record-title">
+                <h3 id="delete-record-title" className="text-sm font-semibold text-red-700 dark:text-red-300">
+                  Permanently delete record
+                </h3>
+                {(() => {
+                  const eligibility = getDeleteEligibility(
+                    selectedDeveloper.id,
+                    assignmentRecords,
+                    assignmentLoadError
+                  );
+                  if (eligibility === "unverified") {
+                    return (
+                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400" role="alert">
+                        Assignment history could not be verified, so permanent deletion is unavailable. Please try again later.
+                      </p>
+                    );
+                  }
+                  if (eligibility === "protected") {
+                    return (
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    This developer has project assignments, so their record is protected and cannot be permanently deleted. If they have left KeelWorks, record a departure date instead.
+                  </p>
+                    );
+                  }
+                  return (
+                  <>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                      Only use this for records created by mistake or duplicate entries. This cannot be undone. If this developer has left KeelWorks, record a departure date instead.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => deleteDeveloper(selectedDeveloper)}
+                      className="mt-3 rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-700 transition hover:border-red-500 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:border-red-600 dark:hover:bg-red-950/40"
+                    >
+                      Delete permanently
+                    </button>
+                  </>
                   );
                 })()}
               </section>
