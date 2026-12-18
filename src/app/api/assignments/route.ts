@@ -213,9 +213,6 @@ export async function PATCH(request: Request) {
   }
 
   const today = new Date().toISOString().slice(0, 10);
-  if (endDate > today) {
-    return Response.json({ error: "End date cannot be in the future" }, { status: 400 });
-  }
 
   const { data: assignment, error: assignmentError } = await adminClient
     .from("project_assignments")
