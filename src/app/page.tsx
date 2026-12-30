@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { LIFECYCLE_STATUSES, countProjectsByLifecycle } from "@/lib/projects";
 
 type Project = {
   id: string;
@@ -21,6 +22,8 @@ export default function Home() {
   const [canDelete, setCanDelete] = useState(false);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [form, setForm] = useState({ name: "", summary: "", status: "discovery", rag_status: "green", tech_stack: "" });
+
+  const lifecycleCounts = countProjectsByLifecycle(projects);
 
   async function getAccessToken() {
     const { data } = await supabase.auth.getSession();
@@ -109,6 +112,18 @@ export default function Home() {
           <button type="submit" disabled={loading} className="rounded-lg bg-slate-950 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60 dark:bg-white dark:text-slate-950">{loading ? "Adding..." : "Add project"}</button>
         </form>
       </section>}
+
+      <section aria-labelledby="lifecycle-summary-title">
+        <h2 id="lifecycle-summary-title" className="sr-only">Projects by lifecycle status</h2>
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {LIFECYCLE_STATUSES.map((status) => (
+            <div key={status} className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{status}</dt>
+              <dd className="mt-1 text-2xl font-semibold text-slate-950 dark:text-white">{lifecycleCounts[status]}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
 
       {error && <p className="text-sm text-red-700 dark:text-red-300" role="alert">{error}</p>}
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
